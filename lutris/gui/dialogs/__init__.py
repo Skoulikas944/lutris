@@ -8,7 +8,7 @@ from collections.abc import Callable
 from gettext import gettext as _
 from typing import TYPE_CHECKING, Any, Dict, TypeVar, cast
 
-from gi.repository import Gio, GLib, GObject, Gtk
+from gi.repository import Gio, GLib, GObject, Gtk, Pango
 
 from lutris import api, settings
 from lutris.exceptions import LutrisError
@@ -377,6 +377,7 @@ class MessageBox(ModalDialog):
         message_markup: str | None = None,
         secondary_markup: str | None = None,
         parent: Gtk.Widget | None = None,
+        secondary_lines: int = 16,
     ):
         parent_window = get_widget_window(parent)
         super().__init__(parent=parent_window)
@@ -396,12 +397,16 @@ class MessageBox(ModalDialog):
         vbox.set_margin_end(16)
 
         self._message_area = vbox
+        self.secondary_label: Gtk.Label | None = None
 
         if message_markup:
             primary_label = Gtk.Label(
                 halign=Gtk.Align.CENTER,
                 wrap=True,
+                wrap_mode=Pango.WrapMode.WORD_CHAR,
                 max_width_chars=80,
+                lines=4,
+                ellipsize=Pango.EllipsizeMode.END,
                 selectable=True,
                 use_markup=True,
                 focusable=False,
@@ -412,10 +417,27 @@ class MessageBox(ModalDialog):
 
         if secondary_markup:
             secondary_label = Gtk.Label(
-                halign=Gtk.Align.CENTER, wrap=True, max_width_chars=80, selectable=True, use_markup=True
+                halign=Gtk.Align.CENTER,
+                wrap=True,
+                wrap_mode=Pango.WrapMode.WORD_CHAR,
+                max_width_chars=80,
+                lines=secondary_lines,
+                ellipsize=Pango.EllipsizeMode.END,
+                selectable=True,
+                use_markup=True,
             )
             secondary_label.set_markup(secondary_markup)
-            vbox.append(secondary_label)
+            self.secondary_label = secondary_label
+            # 'lines' limits each paragraph, so many short paragraphs could still make the
+            # dialog taller than the screen; past this height, they scroll instead.
+            scrolled_window = Gtk.ScrolledWindow(
+                hscrollbar_policy=Gtk.PolicyType.NEVER,
+                propagate_natural_width=True,
+                propagate_natural_height=True,
+                max_content_height=400,
+                child=secondary_label,
+            )
+            vbox.append(scrolled_window)
 
         self.get_content_area().append(vbox)
         self._action_area_styled = False
@@ -449,11 +471,6 @@ class MessageBox(ModalDialog):
         return self._message_area
 
 
-def _truncate(markup: str, limit: int = 256) -> str:
-    """Limit the length of a markup string to avoid display issues."""
-    return markup[:limit] if markup else markup
-
-
 class NoticeDialog(MessageBox):
     """Display a message to the user."""
 
@@ -462,8 +479,8 @@ class NoticeDialog(MessageBox):
     ):
         super().__init__(
             "info",
-            message_markup=_truncate(message_markup) if message_markup else None,
-            secondary_markup=_truncate(secondary_markup) if secondary_markup else None,
+            message_markup=message_markup,
+            secondary_markup=secondary_markup,
             parent=parent,
         )
         self.add_default_button(_("_OK"), Gtk.ResponseType.OK)
@@ -477,8 +494,8 @@ class WarningDialog(MessageBox):
     def __init__(self, message_markup: str, secondary: str | None = None, parent: Gtk.Widget | None = None):
         super().__init__(
             "warning",
-            _truncate(message_markup),
-            secondary_markup=_truncate(secondary) if secondary else None,
+            message_markup,
+            secondary_markup=secondary,
             parent=parent,
         )
         self.add_button(_("_Cancel"), Gtk.ResponseType.CANCEL)
@@ -513,9 +530,10 @@ class ErrorDialog(MessageBox):
 
         super().__init__(
             "error",
-            _truncate(message_markup or ""),
-            _truncate(secondary_markup, limit=4096) if secondary_markup else None,
+            message_markup,
+            secondary_markup,
             parent=parent,
+            secondary_lines=24,
         )
 
         if isinstance(error, BaseException):
@@ -678,9 +696,8 @@ class ComponentUpdateWaitDialog(MessageBox):
 
         # MessageBox creates the secondary label selectable; that gets focus
         # and shows as highlighted on a wait dialog like this. Turn it off.
-        secondary_label = message_area.get_last_child()
-        if isinstance(secondary_label, Gtk.Label):
-            secondary_label.set_selectable(False)
+        if self.secondary_label:
+            self.secondary_label.set_selectable(False)
 
         self.add_button(_("Cancel"), Gtk.ResponseType.CANCEL)
         self.add_default_button(_("Launch Anyway"), Gtk.ResponseType.OK)
