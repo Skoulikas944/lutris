@@ -1,0 +1,5 @@
+#!/bin/sh
+
+set -e
+
+dpkg-maintscript-helper rm_conffile /etc/apparmor.d/lutris-bwrap-userns-restrict 0.6.0~ lutris -- "$@"

@@ -2,17 +2,71 @@
 
 set -e
 
-# Remove apparmor profile if abi < 4.0
-if [ ! -e /etc/apparmor.d/abi/4.0 ]; then
-    rm -f /etc/apparmor.d/lutris-bwrap-userns-restrict
-    rm -f /etc/apparmor.d/local/lutris-bwrap-userns-restrict
-else
-    if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then
-        # Ubuntu profile found, remove our custom profile
-        rm -f /etc/apparmor.d/lutris-bwrap-userns-restrict
-        rm -f /etc/apparmor.d/local/lutris-bwrap-userns-restrict
-    else
-        # Restart apparmor and load bwrap profile if abi = 4.0
-        systemctl restart apparmor.service || true
+PROFILE_NAME=lutris-bwrap-userns-restrict
+PROFILE=/etc/apparmor.d/$PROFILE_NAME
+PROFILE_SOURCE=/usr/share/lutris/apparmor/$PROFILE_NAME
+
+# The profile used to be a conffile that these scripts deleted. dpkg never
+# puts a deleted conffile back, so it is now a copy we install ourselves.
+dpkg-maintscript-helper rm_conffile "$PROFILE" 0.6.0~ lutris -- "$@"
+
+# What the sysctl configuration will set at the next boot, read the way
+# systemd-sysctl reads it: files in order of their names whatever folder they
+# are in, a file in /etc or /run hiding one of the same name further down, and
+# the last value winning. Only when the configuration says nothing do we go by
+# what the running kernel reports.
+userns_restricted() {
+    dirs="/etc/sysctl.d /run/sysctl.d /usr/local/lib/sysctl.d /usr/lib/sysctl.d"
+    setting=$(
+        for dir in $dirs; do
+            for file in "$dir"/*.conf; do
+                echo "${file##*/}"
+            done
+        done | LC_ALL=C sort -u | while read -r name; do
+            for dir in $dirs; do
+                if [ -e "$dir/$name" ] || [ -L "$dir/$name" ]; then
+                    cat "$dir/$name" 2>/dev/null || true
+                    echo
+                    break
+                fi
+            done
+        done |
+            sed -n 's/^[[:space:]]*-\{0,1\}kernel[./]apparmor_restrict_unprivileged_userns[[:space:]]*=[[:space:]]*\([^[:space:]]*\).*/\1/p' |
+            tail -n 1
+    )
+    if [ -z "$setting" ]; then
+        setting=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true)
     fi
-fi
+    [ "$setting" = 1 ]
+}
+
+# bwrap needs our profile only where AppArmor restricts unprivileged user
+# namespaces and the system has no bwrap profile of its own. Elsewhere it would
+# only take capabilities away from what runs inside bwrap, and an AppArmor older
+# than 4.0 can't read it at all, which makes apparmor.service fail.
+needs_bwrap_profile() {
+    [ -e /etc/apparmor.d/abi/4.0 ] && [ ! -e /etc/apparmor.d/bwrap-userns-restrict ] && userns_restricted
+}
+
+case "$1" in
+    configure | triggered)
+        # 'triggered' is for when another package changes /etc/apparmor.d, as a
+        # release upgrade does.
+        if needs_bwrap_profile; then
+            install -m 0644 "$PROFILE_SOURCE" "$PROFILE"
+            if aa-enabled --quiet 2>/dev/null; then
+                apparmor_parser -r -T -W "$PROFILE" || true
+            fi
+        else
+            # Before 0.6.0 the profile was loaded from the conffile, which is
+            # gone by now. The system's own profile has the same names in the
+            # kernel as ours, so with that one around there is nothing to unload.
+            if [ -e "$PROFILE" ] || { [ "$1" = configure ] && dpkg --compare-versions "$2" lt-nl 0.6.0~; }; then
+                if [ ! -e /etc/apparmor.d/bwrap-userns-restrict ] && aa-enabled --quiet 2>/dev/null; then
+                    apparmor_parser -R "$PROFILE_SOURCE" 2>/dev/null || true
+                fi
+            fi
+            rm -f "$PROFILE"
+        fi
+        ;;
+esac

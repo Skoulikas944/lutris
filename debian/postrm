@@ -2,23 +2,22 @@
 
 set -e
 
-if [ -e /etc/apparmor.d/abi/4.0 ]; then
-    if [ ! -e /etc/apparmor.d/bwrap-userns-restrict ]; then
-        # By default only apt purge remove AppArmor profiles, remove
-        # it even with an apt remove and notify user that a reboot is
-        # required.
-        rm -f /etc/apparmor.d/lutris-bwrap-userns-restrict
-        rm -f /etc/apparmor.d/local/lutris-bwrap-userns-restrict
+PROFILE=/etc/apparmor.d/lutris-bwrap-userns-restrict
 
-        # Used by unattended-upgrades etc.
-        touch /var/run/reboot-required || true
+dpkg-maintscript-helper rm_conffile "$PROFILE" 0.6.0~ lutris -- "$@"
 
-        if ! grep -Fqsx lutris /run/reboot-required.pkgs; then
-            echo lutris >> /run/reboot-required.pkgs || true
+# Only when Lutris itself goes away: this script also runs with 'upgrade',
+# and the profile must survive that.
+case "$1" in
+    remove | purge)
+        if [ -e "$PROFILE" ]; then
+            # Unloading it means bwrap is back to what the system allows right
+            # away, with no reboot. The system's own profile has the same names
+            # in the kernel as ours, so with that one around we unload nothing.
+            if [ ! -e /etc/apparmor.d/bwrap-userns-restrict ] && aa-enabled --quiet 2>/dev/null; then
+                apparmor_parser -R "$PROFILE" 2>/dev/null || true
+            fi
+            rm -f "$PROFILE"
         fi
-
-        # same thing for the older update-notifier interface
-        [ -x /usr/share/update-notifier/notify-reboot-required ] && \
-            /usr/share/update-notifier/notify-reboot-required || true
-    fi
-fi
+        ;;
+esac
