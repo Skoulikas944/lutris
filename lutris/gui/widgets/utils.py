@@ -313,26 +313,45 @@ def get_pixbuf_by_path(
     return GdkPixbuf.Pixbuf.new_from_file(path)
 
 
-def get_pixbuf_from_ico(path: str, size: tuple[int, int]) -> GdkPixbuf.Pixbuf | None:
-    """Reads the largest image in a Windows icon file and scales it to fit the size,
-    preserving its aspect ratio. Returns None if this isn't an icon that Pillow can read.
+def get_pixbuf_at_size(path: str, size: tuple[int, int]) -> GdkPixbuf.Pixbuf:
+    """Reads an image file and scales it to fit the size, preserving its aspect ratio.
+    Raises GLib.Error if the file can't be read.
 
-    GdkPixbuf can't do this: it ignores the images that are stored as PNG, which usually
-    includes the largest one. It uses a smaller one, or fails if there is no other."""
+    Windows icons are read with Pillow, using the largest image in the file. GdkPixbuf's
+    built-in icon loader can't do this: it ignores the images that are stored as PNG, which
+    usually includes the largest one. Builds of GdkPixbuf that use glycin do read them, so
+    this can go once all the distributions we support have one.
+
+    Other formats are left to GdkPixbuf; Pillow can't read some (like SVG), and converts
+    others wrongly (16-bit greyscale PNGs come out white)."""
+    image = _read_icon_with_pillow(path)
+    if not image:
+        # This raises GLib.Error rather than returning None, whatever its type hints say
+        return cast(GdkPixbuf.Pixbuf, GdkPixbuf.Pixbuf.new_from_file_at_size(path, size[0], size[1]))
+
+    scale = min(size[0] / image.width, size[1] / image.height)
+    width, height = max(1, round(image.width * scale)), max(1, round(image.height * scale))
+    image = image.resize((width, height), Image.Resampling.LANCZOS)
+    pixels = GLib.Bytes.new(image.tobytes())
+    return GdkPixbuf.Pixbuf.new_from_bytes(pixels, GdkPixbuf.Colorspace.RGB, True, 8, width, height, width * 4)
+
+
+def _read_icon_with_pillow(path: str) -> "Image.Image | None":
+    """Reads the largest image in a Windows icon file as RGBA. Returns None for any
+    other file, and for an icon that Pillow can't read; GdkPixbuf gets to try those,
+    and it reports the error if it can't read the file either."""
     if not Image:
         return None
     try:
         with Image.open(path) as image:
             if image.format != "ICO":
                 return None
-            rgba = image.convert("RGBA")
-    except (OSError, ValueError, SyntaxError):
-        return None  # GdkPixbuf supports formats that Pillow doesn't
-    scale = min(size[0] / rgba.width, size[1] / rgba.height)
-    width, height = max(1, round(rgba.width * scale)), max(1, round(rgba.height * scale))
-    rgba = rgba.resize((width, height), Image.Resampling.LANCZOS)
-    pixels = GLib.Bytes.new(rgba.tobytes())
-    return GdkPixbuf.Pixbuf.new_from_bytes(pixels, GdkPixbuf.Colorspace.RGB, True, 8, width, height, width * 4)
+            return image.convert("RGBA")
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        # OSError: the file is missing, cut short, or not an image Pillow knows.
+        # ValueError, SyntaxError: the icon's contents are damaged.
+        # DecompressionBombError: the image is larger than Pillow is willing to read.
+        return None
 
 
 def get_required_pixbuf_by_path(
